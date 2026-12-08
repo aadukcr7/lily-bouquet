@@ -111,19 +111,6 @@ canvas {
   word-break: break-word;
 }
 
-.note-hint {
-  margin-top: 6px;
-  font-size: 0.67rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: rgba(240, 192, 208, 0.45);
-  transition: color 0.25s ease;
-}
-
-.note-card:hover .note-hint {
-  color: rgba(248, 205, 220, 0.78);
-}
-
 /* Inline Editor State */
 .note-editor {
   display: none;
