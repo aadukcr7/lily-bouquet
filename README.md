@@ -1,11 +1,7 @@
-# Stargazer Lily
+# Stargazer Lily Bouquet
 
-![Lily bouquet](lily-bouquet.png)
+![The animated point-cloud lily bouquet](lily-bouquet.png)
 
-## Deploy with GitHub Pages
+An interactive WebGL artwork of a pink stargazer lily bouquet, built from animated points and lines against a dark background.
 
-1. Rename `lilly.html` to `index.html`.
-2. Push `index.html`, `styles.css`, and `lily-bouquet.png` to your GitHub repository.
-3. In the repository, go to **Settings → Pages**.
-4. Under **Build and deployment**, choose **Deploy from a branch**, select your branch and `/(root)`, then click **Save**.
-5. Open the published URL shown on the Pages settings screen.
+Move the pointer to tilt the bouquet, press **Space** to pause or resume the animation, and click the note card to personalize its message. The styles are kept separately in `styles.css`.
