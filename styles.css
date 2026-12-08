@@ -1,0 +1,272 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #000;
+  overflow: hidden;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #f8eff2;
+  user-select: none;
+}
+canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+/* Subtle ambient vignette behind UI for contrast */
+.vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 56%, transparent 45%, rgba(0, 0, 0, 0.55) 100%);
+  z-index: 1;
+}
+
+/* Floating Note Card at Top */
+.note-wrapper {
+  position: fixed;
+  top: max(16px, 2.8vh);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  width: min(92vw, 490px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.note-wrapper.collapsed .note-card {
+  opacity: 0;
+  transform: translateY(-12px) scale(0.97);
+  pointer-events: none;
+}
+
+.note-card {
+  position: relative;
+  width: 100%;
+  padding: 15px 24px 16px;
+  border-radius: 16px;
+  background: rgba(18, 12, 16, 0.62);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 196, 214, 0.18);
+  box-shadow:
+    0 14px 36px -8px rgba(0, 0, 0, 0.72),
+    0 0 28px -6px rgba(214, 51, 108, 0.16),
+    inset 0 1px 0 rgba(255, 235, 242, 0.12);
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.note-card:hover {
+  background: rgba(24, 15, 21, 0.75);
+  border-color: rgba(255, 196, 214, 0.34);
+  box-shadow:
+    0 18px 42px -8px rgba(0, 0, 0, 0.8),
+    0 0 34px -4px rgba(224, 65, 118, 0.24),
+    inset 0 1px 0 rgba(255, 235, 242, 0.18);
+}
+
+.note-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(245, 174, 198, 0.82);
+  margin-bottom: 5px;
+}
+
+.note-eyebrow::before,
+.note-eyebrow::after {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(245, 174, 198, 0.45), transparent);
+}
+
+.note-message {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: clamp(1.12rem, 2.5vw, 1.34rem);
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1.42;
+  color: #fff5f8;
+  letter-spacing: 0.01em;
+  margin: 0;
+  word-break: break-word;
+}
+
+.note-hint {
+  margin-top: 6px;
+  font-size: 0.67rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(240, 192, 208, 0.45);
+  transition: color 0.25s ease;
+}
+
+.note-card:hover .note-hint {
+  color: rgba(248, 205, 220, 0.78);
+}
+
+/* Inline Editor State */
+.note-editor {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.note-card.editing .note-display {
+  display: none;
+}
+
+.note-card.editing .note-editor {
+  display: flex;
+}
+
+.note-input-title,
+.note-textarea {
+  width: 100%;
+  background: rgba(10, 6, 9, 0.65);
+  border: 1px solid rgba(255, 196, 214, 0.26);
+  border-radius: 10px;
+  color: #fff5f8;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  outline: none;
+  transition: border-color 0.2s ease;
+}
+
+.note-input-title:focus,
+.note-textarea:focus {
+  border-color: rgba(244, 114, 158, 0.65);
+}
+
+.note-input-title {
+  padding: 6px 12px;
+  font-size: 0.85rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.note-textarea {
+  padding: 9px 12px;
+  font-size: 1.12rem;
+  font-style: italic;
+  line-height: 1.38;
+  resize: none;
+  text-align: center;
+  min-height: 62px;
+}
+
+.note-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.btn-note {
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-family: 'Inter', sans-serif;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.2s ease;
+}
+
+.btn-save {
+  background: rgba(212, 46, 102, 0.78);
+  color: #fff;
+  border-color: rgba(255, 175, 202, 0.32);
+}
+
+.btn-save:hover {
+  background: rgba(226, 58, 114, 0.95);
+}
+
+.btn-cancel {
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(248, 224, 232, 0.8);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.btn-cancel:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* Subtle pill toggle button to hide/show the note */
+.note-toggle-btn {
+  position: fixed;
+  top: max(16px, 2.8vh);
+  right: max(16px, 2.4vw);
+  z-index: 12;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: rgba(18, 12, 16, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 196, 214, 0.2);
+  color: rgba(248, 206, 220, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.note-toggle-btn:hover {
+  background: rgba(34, 20, 28, 0.8);
+  border-color: rgba(255, 196, 214, 0.42);
+  color: #fff;
+  transform: scale(1.05);
+}
+
+/* Minimal bottom hint */
+.controls-hint {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(245, 200, 215, 0.34);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .note-wrapper {
+    top: 12px;
+    width: calc(100vw - 88px);
+  }
+  .note-card {
+    padding: 11px 14px 12px;
+    border-radius: 14px;
+  }
+  .note-toggle-btn {
+    top: 12px;
+    right: 12px;
+  }
+}

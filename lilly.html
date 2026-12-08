@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Stargazer Lily Bouquet — Point-Lines</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <canvas id="gl"></canvas>
+<div class="vignette"></div>
+
+<!-- Toggle button for showing/hiding the gift note -->
+<button class="note-toggle-btn" id="toggleNoteBtn" title="Toggle Note Card" aria-label="Toggle Note Card">
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 20h9"></path>
+    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+  </svg>
+</button>
+
+<!-- Floating Gift Note Card -->
+<div class="note-wrapper" id="noteWrapper">
+  <div class="note-card" id="noteCard" title="Click to customize note">
+    <div class="note-display" id="noteDisplay">
+      <div class="note-eyebrow" id="noteTitleDisplay">For You</div>
+      <p class="note-message" id="noteTextDisplay">“A bouquet of stargazer lilies that never fades.”</p>
+      <div class="note-hint">Click note to personalize</div>
+    </div>
+
+    <div class="note-editor" id="noteEditor">
+      <input type="text" class="note-input-title" id="noteTitleInput" maxlength="36" placeholder="Recipient (e.g., For You)" />
+      <textarea class="note-textarea" id="noteTextInput" maxlength="160" rows="2" placeholder="Write your floral message..."></textarea>
+      <div class="note-actions">
+        <button type="button" class="btn-note btn-cancel" id="cancelNoteBtn">Cancel</button>
+        <button type="button" class="btn-note btn-save" id="saveNoteBtn">Save Note</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="controls-hint">Move cursor to tilt · Space to pause</div>
+
+<script>
+// ============================================================================
+// FLOATING NOTE CARD INTERACTIVITY
+// ============================================================================
+(function initNoteUI() {
+  const wrapper = document.getElementById('noteWrapper');
+  const card = document.getElementById('noteCard');
+  const toggleBtn = document.getElementById('toggleNoteBtn');
+  const titleDisplay = document.getElementById('noteTitleDisplay');
+  const textDisplay = document.getElementById('noteTextDisplay');
+  const titleInput = document.getElementById('noteTitleInput');
+  const textInput = document.getElementById('noteTextInput');
+  const saveBtn = document.getElementById('saveNoteBtn');
+  const cancelBtn = document.getElementById('cancelNoteBtn');
+
+  let currentTitle = 'For You';
+  let currentMessage = 'A bouquet of stargazer lilies that never fades.';
+
+  function openEditor() {
+    if (card.classList.contains('editing')) return;
+    titleInput.value = currentTitle;
+    textInput.value = currentMessage;
+    card.classList.add('editing');
+    setTimeout(() => textInput.focus(), 30);
+  }
+
+  function closeEditor() {
+    card.classList.remove('editing');
+  }
+
+  function saveNote(e) {
+    if (e) e.stopPropagation();
+    const nextTitle = titleInput.value.trim();
+    const nextMsg = textInput.value.trim();
+    currentTitle = nextTitle || 'For You';
+    currentMessage = nextMsg || 'A bouquet of stargazer lilies that never fades.';
+    titleDisplay.textContent = currentTitle;
+    textDisplay.textContent = `“${currentMessage}”`;
+    closeEditor();
+  }
+
+  card.addEventListener('click', (e) => {
+    if (!card.classList.contains('editing')) {
+      openEditor();
+    }
+  });
+
+  saveBtn.addEventListener('click', saveNote);
+  cancelBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeEditor();
+  });
+
+  // Prevent spacebar inside inputs from pausing the WebGL animation
+  [titleInput, textInput].forEach(el => {
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        saveNote();
+      } else if (e.key === 'Escape') {
+        closeEditor();
+      }
+    });
+  });
+
+  toggleBtn.addEventListener('click', () => {
+    wrapper.classList.toggle('collapsed');
+    if (wrapper.classList.contains('collapsed')) {
+      closeEditor();
+    }
+  });
+})();
+
+// ============================================================================
+// WEBGL POINT-CLOUD & LINE-ART BOUQUET ENGINE
+// ============================================================================
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+
+// Deterministic PRNG for reproducible botanical structure
+let _s = 20261110;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const LIGHT = norm([-0.32, 0.58, 0.75]);
+
+// Vertex buffers:
+// PTS:  surface point cloud
+// HAIR: fine botanical edge hairs & delicate line accents
+// CONN: gossamer web connections & paper fold lines
+const PTS = [], HAIR = [], CONN = [];
+const surfSamples = [];
+function put(arr, p, c, v, seed, flag) {
+  arr.push(p[0], p[1], p[2], c[0], c[1], c[2], v[0], v[1], v[2], seed, flag);
+}
+
+// Local orthonormal frame aligned to a flower/leaf axis
+function frame(center, axis) {
+  const Z = norm(axis);
+  let X = cross([0, 1, 0], Z);
+  if (Math.hypot(...X) < 1e-3) X = [1, 0, 0];
+  X = norm(X);
+  const Y = cross(Z, X);
+  return {
+    pt: p => [
+      center[0] + X[0] * p[0] + Y[0] * p[1] + Z[0] * p[2],
+      center[1] + X[1] * p[0] + Y[1] * p[1] + Z[1] * p[2],
+      center[2] + X[2] * p[0] + Y[2] * p[1] + Z[2] * p[2]
+    ],
+    dir: p => [
+      X[0] * p[0] + Y[0] * p[1] + Z[0] * p[2],
+      X[1] * p[0] + Y[1] * p[1] + Z[1] * p[2],
+      X[2] * p[0] + Y[2] * p[1] + Z[2] * p[2]
+    ],
+  };
+}
+
+// Parametric 3D stargazer lily petal / leaf surface with midrib furrow & ruffled margins
+function petalSurface(o) {
+  const N = 120, R = new Float32Array(N + 1), Zt = new Float32Array(N + 1), PH = new Float32Array(N + 1);
+  let r = 0.03 * o.L, z = 0;
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, ph = o.phi0 + o.a1 * u + o.a2 * u * u * u;
+    R[i] = r; Zt[i] = z; PH[i] = ph;
+    r += Math.sin(ph) * o.L / N;
+    z += Math.cos(ph) * o.L / N;
+  }
+  const ca = Math.cos(o.az), sa = Math.sin(o.az);
+  const width = u => o.W * Math.pow(Math.sin(Math.PI * Math.pow(clamp(u, 0, 1), 0.78)), 0.72);
+  function pos(u, v) {
+    const uc = clamp(u, 0, 1), f = uc * N, i = Math.min(N - 1, f | 0), t = f - i;
+    const rr = R[i] + (R[i + 1] - R[i]) * t, zz = Zt[i] + (Zt[i + 1] - Zt[i]) * t, ph = PH[i] + (PH[i + 1] - PH[i]) * t;
+    const w = width(uc);
+    const nr = -Math.cos(ph), nz = Math.sin(ph);
+    const tw = o.tw * uc, ct = Math.cos(tw), st = Math.sin(tw);
+    const off = w * (-o.k * v * v
+      + o.ruf * Math.sin(uc * o.fr + o.ph + v * 1.3) * v * v * smooth(0.15, 0.6, uc)
+      + o.ruf * 0.5 * Math.sin(uc * o.fr * 2.3 + o.ph * 2 - v * 2.0) * Math.abs(v) * v * v * uc
+      - 0.10 * Math.exp(-(v * v) / 0.02));
+    const sv = v * w;
+    const sideAmt = sv * ct - off * st, nAmt = sv * st + off * ct;
+    const rad = rr + nr * nAmt, zloc = zz + nz * nAmt, tang = sideAmt + o.bend * uc * uc * o.L;
+    return [ca * rad - sa * tang, sa * rad + ca * tang, zloc];
+  }
+  function inner(u) {
+    const i = Math.round(clamp(u, 0, 1) * N), ph = PH[i];
+    return [-Math.cos(ph) * ca, -Math.cos(ph) * sa, Math.sin(ph)];
+  }
+  return { pos, width, inner };
+}
+
+// Botanical & bouquet color palette
+const C = {
+  crimson: [0.84, 0.07, 0.28],
+  pink: [0.96, 0.34, 0.54],
+  pale: [1.0, 0.88, 0.92],
+  deep: [0.45, 0.01, 0.14],
+  nectar: [0.90, 0.83, 0.22],
+  backPink: [0.82, 0.43, 0.56],
+  backGreen: [0.64, 0.70, 0.33],
+  leafD: [0.09, 0.25, 0.08],
+  leafM: [0.18, 0.38, 0.12],
+  leafL: [0.34, 0.54, 0.19],
+  paperWarm: [0.95, 0.87, 0.85],
+  paperBlush: [0.92, 0.74, 0.78],
+  paperEdge: [1.0, 0.94, 0.93],
+  ribbonDeep: [0.55, 0.03, 0.16],
+  ribbonBright: [0.90, 0.14, 0.36],
+  ribbonHighlight: [1.0, 0.56, 0.70],
+};
+
+function addPetal(fr, o, mode, nPts, nHair) {
+  const S = petalSurface(o);
+  const spots = [];
+  if (mode !== 'leaf') {
+    for (let i = 0; i < 95; i++) {
+      spots.push([0.07 + 0.62 * Math.pow(rand(), 1.25), rnd(-0.8, 0.8), rnd(0.004, 0.011) * o.L]);
+    }
+  }
+  for (let i = 0; i < nPts; i++) {
+    const u = Math.pow(rand(), 0.85), v = rnd(-1, 1), av = Math.abs(v);
+    const P = S.pos(u, v), e = 0.004;
+    const Pu = S.pos(u + e, v), Pv = S.pos(u, v + e);
+    let nl = norm(cross([Pu[0] - P[0], Pu[1] - P[1], Pu[2] - P[2]], [Pv[0] - P[0], Pv[1] - P[1], Pv[2] - P[2]]));
+    const ni = S.inner(u);
+    if (nl[0] * ni[0] + nl[1] * ni[1] + nl[2] * ni[2] < 0) nl = [-nl[0], -nl[1], -nl[2]];
+    let n = fr.dir(nl);
+    const W = fr.pt(P);
+    let front = n[2] > 0;
+    if (!front) n = [-n[0], -n[1], -n[2]];
+    let c;
+    if (mode === 'leaf') {
+      c = mix3(C.leafD, C.leafL, 0.22 + 0.55 * rand() * u);
+      if (av < 0.07) c = mix3(c, C.leafL, 0.65);
+    } else if (front) {
+      c = mix3(C.crimson, C.pink, smooth(0.28, 0.85, av));
+      if (av < 0.12 && u > 0.25) c = mix3(c, C.deep, 0.35 * (1 - av / 0.12));
+      c = mix3(c, C.pale, Math.max(smooth(0.78, 1.0, av), smooth(0.85, 1, u) * 0.65));
+      const nect = (1 - smooth(0.12, 0.5, u)) * (1 - smooth(0.08, 0.3 + 0.2 * (1 - u), av));
+      c = mix3(c, C.nectar, nect);
+    } else {
+      c = mix3(C.backPink, C.backGreen, (1 - smooth(0.0, 0.35, av)) * 0.75);
+      c = mix3(c, C.pale, smooth(0.8, 1, av) * 0.7);
+    }
+    if (mode !== 'leaf' && front) {
+      const w = S.width(u);
+      for (let s = 0; s < spots.length; s++) {
+        const sp = spots[s], du = (u - sp[0]) * o.L, dv = (v - sp[1]) * w;
+        if (du * du * 0.5 + dv * dv < sp[2] * sp[2]) {
+          c = mix3(c, C.deep, 0.9);
+          break;
+        }
+      }
+    }
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+    let sh = (0.38 + 0.78 * diff) * (0.55 + 0.45 * smooth(0, 0.3, u)) * (0.84 + 0.3 * rand());
+    if (rand() < 0.045) sh *= 1.5; // sparkle grains
+    c = [Math.min(1, c[0] * sh), Math.min(1, c[1] * sh), Math.min(1, c[2] * sh)];
+    put(PTS, W, c, [0, 0, 0], rand(), 0);
+    if (mode !== 'leaf' && i % 16 === 0) surfSamples.push(W);
+  }
+  for (let i = 0; i < nHair; i++) {
+    const u = 0.06 + 0.94 * Math.pow(rand(), 0.8), v = rand() < 0.5 ? -1 : 1;
+    const P = S.pos(u, v), Q = S.pos(Math.min(1.02, u + 0.03 * rnd(-1, 2)), v * 1.3);
+    let d = norm([Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]);
+    d = norm([d[0] + rnd(-.45, .45), d[1] + rnd(-.45, .45), d[2] + rnd(-.45, .45)]);
+    const len = o.L * rnd(0.025, 0.072) * (rand() < 0.08 ? 2.1 : 1) * (mode === 'leaf' ? 0.6 : 1);
+    const W = fr.pt(P), V = fr.dir(d).map(x => x * len);
+    const base = mode === 'leaf' ? [0.45, 0.62, 0.30] : [0.97, 0.80, 0.86];
+    const tip = mode === 'leaf' ? [0.72, 0.82, 0.56] : [1.0, 0.95, 0.96];
+    const seed = rand();
+    put(HAIR, W, base, V, seed, 0);
+    put(HAIR, W, tip, V, seed, 1);
+  }
+}
+
+function petalOpts(L, az, inner) {
+  return {
+    L: L * rnd(0.92, 1.05),
+    W: L * (inner ? rnd(0.20, 0.235) : rnd(0.155, 0.185)),
+    az,
+    phi0: rnd(0.68, 0.88),
+    a1: rnd(0.90, 1.24),
+    a2: rnd(1.15, 2.15),
+    tw: rnd(-0.85, 0.85),
+    bend: rnd(-0.16, 0.16),
+    k: rnd(0.22, 0.38),
+    ruf: rnd(0.16, 0.29),
+    fr: rnd(16, 25),
+    ph: rnd(0, TAU),
+  };
+}
+
+function addStamens(fr, L) {
+  const base = rnd(0, TAU);
+  for (let i = 0; i < 7; i++) {
+    const pist = i === 6, a = pist ? rnd(0, TAU) : base + i * TAU / 6 + rnd(-.25, .25);
+    const len = L * (pist ? 0.78 : rnd(0.55, 0.68)), spread = pist ? 0.12 : rnd(0.28, 0.42);
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const at = t => {
+      const r = spread * len * t * t, z = len * t * (1 - 0.15 * t);
+      return [ca * r, sa * r, z];
+    };
+    for (let k = 0; k < 340; k++) {
+      const t = rand(), p = at(t), j = 0.007 * L;
+      const c = pist ? [0.72, 0.80, 0.42] : mix3([0.80, 0.86, 0.36], [0.97, 0.80, 0.20], t);
+      const sh = rnd(0.72, 1.15);
+      put(PTS, fr.pt([p[0] + rnd(-j, j), p[1] + rnd(-j, j), p[2] + rnd(-j, j)]), c.map(x => Math.min(1, x * sh)), [0, 0, 0], rand(), 0);
+    }
+    const tip = at(1), t0 = at(0.96), ax = norm([tip[0] - t0[0], tip[1] - t0[1], tip[2] - t0[2]]);
+    const side = norm(cross(ax, [ca, sa, 0.3]));
+    for (let k = 0; k < (pist ? 120 : 280); k++) {
+      const s = rnd(-1, 1), th = rnd(0, TAU), rr = (pist ? 0.022 : 0.02) * L * Math.sqrt(1 - s * s);
+      const along = pist ? ax : side, o2 = cross(along, pist ? side : ax), hl = (pist ? 0.02 : 0.075) * L;
+      const p = [0, 1, 2].map(q => tip[q] + along[q] * s * hl + (o2[q] * Math.cos(th) + (pist ? side[q] : ax[q]) * Math.sin(th)) * rr);
+      const c = pist ? [0.45, 0.50, 0.22] : mix3([0.55, 0.20, 0.05], [0.92, 0.52, 0.15], rand());
+      put(PTS, fr.pt(p), c, [0, 0, 0], rand(), 0);
+    }
+  }
+}
+
+function addLily(center, axis, L, opts = {}) {
+  const fr = frame(center, axis), base = rnd(0, TAU);
+  const n = opts.n || 8600;
+  const h = opts.h || 420;
+  for (let k = 0; k < 2; k++) {
+    for (let i = 0; i < 3; i++) {
+      const az = base + i * TAU / 3 + (k ? TAU / 6 : 0) + rnd(-.12, .12);
+      addPetal(fr, petalOpts(L, az, k === 1), 'lily', k ? n : (n * 0.82) | 0, h);
+    }
+  }
+  addStamens(fr, L);
+}
+
+function addLeaf(origin, axis, az, L, wScale = 0.16, nPts = 4200) {
+  const fr = frame(origin, axis);
+  addPetal(fr, {
+    L,
+    W: L * wScale,
+    az,
+    phi0: rnd(0.85, 1.25),
+    a1: rnd(0.25, 0.65),
+    a2: rnd(0.1, 0.6),
+    tw: rnd(-.45, .45),
+    bend: rnd(-.12, .12),
+    k: 0.45,
+    ruf: 0.06,
+    fr: 9,
+    ph: rnd(0, TAU)
+  }, 'leaf', nPts, 110);
+}
+
+function addBud(center, axis, L, openAmount = 0) {
+  const fr = frame(center, axis);
+  const nPts = 5800;
+  for (let i = 0; i < nPts; i++) {
+    const s = rand(), th = rnd(0, TAU), rib = Math.cos(3 * th);
+    const flare = 1 + openAmount * Math.pow(s, 1.8) * 0.65;
+    const rad = 0.17 * L * Math.pow(Math.sin(Math.PI * Math.pow(s, 0.72)), 0.8) * (1 + 0.11 * rib) * flare;
+    const p = fr.pt([rad * Math.cos(th), rad * Math.sin(th), s * L]);
+    let n = fr.dir(norm([Math.cos(th), Math.sin(th), 0.25 - s * 0.5]));
+    if (n[2] < 0) n = n.map(x => -x);
+    let c = mix3([0.24, 0.44, 0.13], [0.88, 0.84, 0.30], smooth(0.05, 0.55, s));
+    if (openAmount > 0 && s > 0.45) {
+      c = mix3(c, [0.92, 0.36, 0.54], smooth(0.45, 0.95, s) * openAmount * 1.4);
+    }
+    if (rib < -0.75) c = mix3(c, [0.28, 0.38, 0.10], 0.6);
+    const sh = (0.32 + 0.8 * Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2])) * rnd(0.85, 1.15);
+    put(PTS, p, c.map(x => Math.min(1, x * sh)), [0, 0, 0], rand(), 0);
+    if (i % 18 === 0) surfSamples.push(p);
+    if (i % 28 === 0) {
+      const d = fr.dir(norm([Math.cos(th) + rnd(-.4, .4), Math.sin(th) + rnd(-.4, .4), rnd(-.3, .5)])).map(x => x * L * rnd(0.02, 0.05));
+      const seed = rand();
+      put(HAIR, p, [0.9, 0.88, 0.5], d, seed, 0);
+      put(HAIR, p, [1, 1, 0.85], d, seed, 1);
+    }
+  }
+}
+
+// Delicate Baby's Breath (Gypsophila) filler clusters for bouquet texture
+function addBabysBreath(center, axis, spread, count = 26) {
+  const fr = frame(center, axis);
+  // Fine branching twigs
+  for (let b = 0; b < 9; b++) {
+    const ba = rnd(0, TAU), br = rnd(0.25, 1.0) * spread;
+    const tipLocal = [Math.cos(ba) * br, Math.sin(ba) * br, rnd(0.4, 1.1) * spread];
+    const baseLocal = [Math.cos(ba) * br * 0.15, Math.sin(ba) * br * 0.15, -0.1 * spread];
+    const P0 = fr.pt(baseLocal), P1 = fr.pt(tipLocal);
+    for (let k = 0; k < 28; k++) {
+      const t = rand();
+      const p = mix3(P0, P1, t);
+      put(PTS, p, [0.28, 0.45, 0.22], [0, 0, 0], rand(), 0);
+    }
+    const seed = rand();
+    put(HAIR, P0, [0.35, 0.52, 0.28], [P1[0] - P0[0], P1[1] - P0[1], P1[2] - P0[2]], seed, 0);
+    put(HAIR, P0, [0.55, 0.68, 0.46], [P1[0] - P0[0], P1[1] - P0[1], P1[2] - P0[2]], seed, 1);
+  }
+  // Tiny pearlescent white/blush florets
+  for (let i = 0; i < count; i++) {
+    const r = Math.pow(rand(), 0.55) * spread;
+    const th = rnd(0, TAU);
+    const z = rnd(-0.15, 1.15) * spread;
+    const floretC = fr.pt([Math.cos(th) * r, Math.sin(th) * r, z]);
+    const tint = mix3([0.96, 0.94, 0.95], [1.0, 0.78, 0.86], rand() * 0.65);
+    for (let p = 0; p < 34; p++) {
+      const rr = rnd(0, 0.024);
+      const a1 = rnd(0, TAU), a2 = rnd(-1, 1);
+      const sq = Math.sqrt(1 - a2 * a2);
+      const pt = [
+        floretC[0] + rr * sq * Math.cos(a1),
+        floretC[1] + rr * sq * Math.sin(a1),
+        floretC[2] + rr * a2
+      ];
+      const sh = rnd(0.8, 1.25);
+      put(PTS, pt, tint.map(x => Math.min(1, x * sh)), [0, 0, 0], rand(), 0);
+    }
+    if (i % 2 === 0) surfSamples.push(floretC);
+  }
+}
+
+// Quadratic Bezier stem from flower head through the tied bouquet waist down to the flared base
+function addStem(a, ctrl, b, rad, nPts = 2200) {
+  for (let i = 0; i < nPts; i++) {
+    const t = rand(), m = 1 - t, th = rnd(0, TAU);
+    const c = [0, 1, 2].map(q => m * m * a[q] + 2 * m * t * ctrl[q] + t * t * b[q]);
+    const n = [Math.cos(th), 0, Math.sin(th)];
+    const p = [c[0] + n[0] * rad, c[1], c[2] + n[2] * rad];
+    const sh = (0.26 + 0.74 * Math.max(0, n[0] * LIGHT[0] + Math.abs(n[2]) * LIGHT[2])) * rnd(0.82, 1.15);
+    put(PTS, p, [0.20 * sh, 0.40 * sh, 0.12 * sh], [0, 0, 0], rand(), 0);
+  }
+}
+
+// ============================================================================
+// BOUQUET WRAPPING PAPER CONE & SATIN RIBBON BOW
+// ============================================================================
+function addBouquetWrap(waistY, bottomY, topY) {
+  // Overlapping translucent florists' wrapping paper sheets forming a sculpted cone
+  // Slightly lower in front (z > 0) so blooms cascade gracefully out, higher in back (z < 0) to frame them
+  const sheets = [
+    { startA: -Math.PI * 0.18, spanA: Math.PI * 1.36, rTop: 1.56, rWaist: 0.24, rBot: 0.56, foldFreq: 7, foldAmp: 0.065, zOff: -0.05, pts: 26000, tint: 0.0 },
+    { startA: Math.PI * 0.55,  spanA: Math.PI * 1.15, rTop: 1.48, rWaist: 0.22, rBot: 0.52, foldFreq: 6, foldAmp: 0.055, zOff: 0.02,  pts: 18000, tint: 0.55 },
+    { startA: -Math.PI * 0.62, spanA: Math.PI * 1.05, rTop: 1.45, rWaist: 0.22, rBot: 0.51, foldFreq: 6, foldAmp: 0.055, zOff: 0.04,  pts: 18000, tint: 0.85 },
+  ];
+
+  for (const sh of sheets) {
+    // Sample points across the paper surface
+    for (let i = 0; i < sh.pts; i++) {
+      // u in [0, 1] from bottom skirt (0) through waist (wT) to upper collar (1)
+      const u = rand();
+      const s = rand(); // across sheet width [0, 1]
+      const ang = sh.startA + s * sh.spanA;
+
+      // Upper rim dips in front (+Z, sin(ang) > 0) and rises tall in back (-Z, sin(ang) < 0)
+      const backLift = -Math.sin(ang); // +1 at back, -1 at front
+      const localTopY = topY + backLift * 0.58 - Math.pow(Math.abs(s - 0.5) * 2, 2.2) * 0.24;
+
+      const y = bottomY + u * (localTopY - bottomY);
+      const waistNorm = (waistY - bottomY) / (localTopY - bottomY);
+
+      // Hourglass / conical profile pinched at waistY
+      let baseR;
+      if (u < waistNorm) {
+        const t = 1 - u / waistNorm; // 0 at waist, 1 at bottom
+        baseR = sh.rWaist + (sh.rBot - sh.rWaist) * Math.pow(t, 1.15);
+      } else {
+        const t = (u - waistNorm) / (1 - waistNorm); // 0 at waist, 1 at top rim
+        baseR = sh.rWaist + (sh.rTop - sh.rWaist) * Math.pow(t, 1.08);
+      }
+
+      // Crisp paper crinkles & pleats radiating from the tied waist
+      const distFromWaist = Math.abs(y - waistY);
+      const pleat = Math.sin(ang * sh.foldFreq + sh.tint * 3.1) * sh.foldAmp * smooth(0.05, 0.85, distFromWaist);
+      const microCrinkle = Math.sin(ang * 19.0 + y * 5.5) * 0.014 * smooth(0.1, 0.7, distFromWaist);
+      const r = baseR + pleat + microCrinkle;
+
+      const x = Math.cos(ang) * r;
+      const z = Math.sin(ang) * r + sh.zOff;
+
+      // Normal approximation for soft paper shading
+      const nx = Math.cos(ang) - Math.sin(ang) * Math.cos(ang * sh.foldFreq) * 0.35;
+      const nz = Math.sin(ang) + Math.cos(ang) * Math.cos(ang * sh.foldFreq) * 0.35;
+      const n = norm([nx, 0.22, nz]);
+      const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+
+      let col = mix3(C.paperWarm, C.paperBlush, sh.tint * 0.65 + 0.35 * (0.5 + 0.5 * Math.sin(ang * 2)));
+      // Highlight along top & side paper edges for crisp silhouette definition
+      const edgeProx = Math.max(smooth(0.93, 1.0, u), smooth(0.92, 1.0, Math.abs(s - 0.5) * 2));
+      col = mix3(col, C.paperEdge, edgeProx * 0.75);
+
+      const brightness = (0.36 + 0.68 * diff) * (0.72 + 0.28 * edgeProx) * rnd(0.84, 1.14);
+      // Sparse sparkle/grain on paper texture
+      const finalCol = col.map(v => Math.min(1, v * brightness));
+      put(PTS, [x, y, z], finalCol, [0, 0, 0], rand(), 0);
+    }
+
+    // Fine structural crease lines & rim edge lines in CONN buffer for delicate line-art look
+    const nCreases = 18;
+    for (let c = 0; c <= nCreases; c++) {
+      const s = c / nCreases;
+      const ang = sh.startA + s * sh.spanA;
+      const backLift = -Math.sin(ang);
+      const localTopY = topY + backLift * 0.58 - Math.pow(Math.abs(s - 0.5) * 2, 2.2) * 0.24;
+      const waistNorm = (waistY - bottomY) / (localTopY - bottomY);
+
+      const steps = 14;
+      let prevPt = null;
+      for (let st = 0; st <= steps; st++) {
+        const u = st / steps;
+        const y = bottomY + u * (localTopY - bottomY);
+        let baseR;
+        if (u < waistNorm) {
+          const t = 1 - u / waistNorm;
+          baseR = sh.rWaist + (sh.rBot - sh.rWaist) * Math.pow(t, 1.15);
+        } else {
+          const t = (u - waistNorm) / (1 - waistNorm);
+          baseR = sh.rWaist + (sh.rTop - sh.rWaist) * Math.pow(t, 1.08);
+        }
+        const distFromWaist = Math.abs(y - waistY);
+        const pleat = Math.sin(ang * sh.foldFreq + sh.tint * 3.1) * sh.foldAmp * smooth(0.05, 0.85, distFromWaist);
+        const r = baseR + pleat;
+        const pt = [Math.cos(ang) * r, y, Math.sin(ang) * r + sh.zOff];
+        if (prevPt) {
+          const isEdge = (c === 0 || c === nCreases);
+          const lCol = isEdge ? [0.95, 0.82, 0.85] : [0.75, 0.62, 0.65];
+          put(CONN, prevPt, lCol, [0, 0, 0], rand(), 0);
+          put(CONN, pt, lCol, [0, 0, 0], rand(), 0);
+        }
+        prevPt = pt;
+      }
+    }
+  }
+}
+
+// Satin-like crimson/rose ribbon wrapped around the bouquet waist with a structured bow & trailing tails
+function addRibbonBow(waistY, frontZ = 0.25) {
+  // 1. Wrapped ribbon band around the waist
+  const bandH = 0.13;
+  for (let i = 0; i < 6500; i++) {
+    const th = rnd(0, TAU);
+    const v = rnd(-0.5, 0.5);
+    const r = 0.245 + 0.012 * Math.cos(th * 6);
+    const x = Math.cos(th) * r;
+    const y = waistY + v * bandH;
+    const z = Math.sin(th) * r;
+    const n = norm([Math.cos(th), v * 0.4, Math.sin(th)]);
+    const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+    const spec = Math.pow(diff, 4);
+    let col = mix3(C.ribbonDeep, C.ribbonBright, 0.35 + 0.65 * diff);
+    col = mix3(col, C.ribbonHighlight, spec * 0.55);
+    put(PTS, [x, y, z], col, [0, 0, 0], rand(), 0);
+  }
+
+  // 2. Center knot at front of waist
+  const knotC = [0, waistY, frontZ + 0.02];
+  for (let i = 0; i < 2400; i++) {
+    const u = rnd(-1, 1), v = rnd(-1, 1);
+    const x = knotC[0] + u * 0.075;
+    const y = knotC[1] + v * 0.068;
+    const z = knotC[2] + (1 - 0.45 * (u * u + v * v)) * 0.055;
+    const diff = Math.max(0, 0.6 + 0.4 * (1 - Math.abs(u)));
+    const col = mix3(C.ribbonBright, C.ribbonHighlight, Math.pow(diff, 3) * 0.5);
+    put(PTS, [x, y, z], col, [0, 0, 0], rand(), 0);
+  }
+
+  // 3. Two sculpted bow loops (left and right)
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 5200; i++) {
+      const t = rand(); // 0 -> 1 around loop parameter
+      const ang = t * TAU;
+      const w = rnd(-0.5, 0.5); // ribbon width parameter
+      // Teardrop loop profile extending outward & slightly upward
+      const loopLen = 0.36;
+      const loopH = 0.14;
+      const lx = side * (0.04 + loopLen * Math.sin(ang * 0.5) * Math.sin(ang * 0.5));
+      const ly = waistY + 0.03 + loopH * Math.sin(ang) + w * 0.12 * (0.4 + 0.6 * Math.sin(ang * 0.5));
+      const lz = frontZ + 0.04 + 0.09 * Math.sin(ang * 0.5) - Math.abs(w) * 0.025;
+
+      const sheen = 0.45 + 0.55 * Math.sin(ang * 0.5);
+      let col = mix3(C.ribbonDeep, C.ribbonBright, sheen);
+      if (Math.abs(w) > 0.38) col = mix3(col, C.ribbonHighlight, 0.45);
+      put(PTS, [lx, ly, lz], col.map(c => Math.min(1, c * rnd(0.85, 1.15))), [0, 0, 0], rand(), 0);
+    }
+  }
+
+  // 4. Two flowing ribbon tails draping down over the lower wrap
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4200; i++) {
+      const t = rand(); // 0 at knot, 1 at tail tip
+      const w = rnd(-0.5, 0.5);
+      const ribW = 0.11 * (1 - 0.18 * t);
+      const tx = side * (0.04 + 0.24 * Math.pow(t, 0.85) + 0.03 * Math.sin(t * 7)) + w * ribW * 0.85;
+      const ty = waistY - 0.03 - 0.68 * t;
+      const tz = frontZ + 0.05 + 0.25 * t + 0.035 * Math.cos(t * 6) + w * ribW * 0.35;
+
+      // V-cut notched tip at t > 0.92
+      if (t > 0.92 && Math.abs(w) < (t - 0.92) * 6.2) continue;
+
+      const wave = 0.5 + 0.5 * Math.sin(t * 6 + side);
+      let col = mix3(C.ribbonDeep, C.ribbonBright, 0.4 + 0.6 * wave);
+      if (Math.abs(w) > 0.38) col = mix3(col, C.ribbonHighlight, 0.4);
+      put(PTS, [tx, ty, tz], col.map(c => Math.min(1, c * rnd(0.85, 1.15))), [0, 0, 0], rand(), 0);
+    }
+  }
+}
+
+// ============================================================================
+// SCENE ASSEMBLY — LUSH STARGAZER LILY BOUQUET
+// ============================================================================
+function buildScene() {
+  const waist = [0.0, -0.95, 0.0];
+  const baseCenter = [0.0, -1.95, -0.04];
+
+  // 1. Eight blooming stargazer lilies arranged in a rich, balanced bouquet dome
+  const lilies = [
+    // Hero central & upper blooms
+    { c: [-0.04, 0.58, 0.30], a: [-0.04, 0.18, 0.98], L: 0.96, n: 9200 },
+    { c: [-0.62, 0.84, 0.04], a: [-0.46, 0.42, 0.78], L: 0.92, n: 8600 },
+    { c: [ 0.60, 0.82, 0.06], a: [ 0.44, 0.40, 0.80], L: 0.92, n: 8600 },
+    // Mid-level side & forward blooms
+    { c: [-0.78, 0.16, 0.22], a: [-0.62, 0.04, 0.78], L: 0.90, n: 8400 },
+    { c: [ 0.76, 0.14, 0.24], a: [ 0.60, 0.02, 0.80], L: 0.90, n: 8400 },
+    // Lower foreground blooms cascading over the front paper rim
+    { c: [-0.36, -0.22, 0.54], a: [-0.28, -0.24, 0.93], L: 0.88, n: 8200 },
+    { c: [ 0.38, -0.20, 0.54], a: [ 0.30, -0.22, 0.92], L: 0.88, n: 8200 },
+    // Crown bloom rising slightly higher at back-center
+    { c: [ 0.04, 1.16, -0.14], a: [ 0.04, 0.56, 0.82], L: 0.88, n: 8200 },
+  ];
+
+  // 2. Four green-gold & blush-tipped lily buds emerging around the crown & sides
+  const buds = [
+    { c: [-0.34, 1.24, -0.18], a: [-0.28, 0.88, 0.38], L: 0.66, open: 0.25 },
+    { c: [ 0.38, 1.22, -0.16], a: [ 0.32, 0.86, 0.40], L: 0.64, open: 0.15 },
+    { c: [-0.96, 0.58, -0.06], a: [-0.68, 0.62, 0.39], L: 0.62, open: 0.05 },
+    { c: [ 0.96, 0.56, -0.04], a: [ 0.68, 0.60, 0.42], L: 0.62, open: 0.08 },
+  ];
+
+  // 3. Stems gathered cleanly at the waist and flaring gently at the bottom
+  const allHeads = [...lilies, ...buds];
+  allHeads.forEach((f, idx) => {
+    const spreadAng = (idx / allHeads.length) * TAU + 0.4;
+    const waistPt = [
+      waist[0] + Math.cos(spreadAng) * 0.09,
+      waist[1],
+      waist[2] + Math.sin(spreadAng) * 0.09
+    ];
+    const footPt = [
+      baseCenter[0] + Math.cos(spreadAng + 0.25) * 0.28,
+      baseCenter[1] + rnd(-0.08, 0.06),
+      baseCenter[2] + Math.sin(spreadAng + 0.25) * 0.26
+    ];
+    // Upper stem segment from flower head into the tied waist
+    const midUpper = [
+      (f.c[0] + waistPt[0]) * 0.5 * 0.65,
+      (f.c[1] + waistPt[1]) * 0.5,
+      (f.c[2] + waistPt[2]) * 0.5 * 0.65
+    ];
+    addStem(f.c, midUpper, waistPt, 0.025, 1900);
+    // Lower stem segment from tied waist down through the flared base
+    const midLower = [
+      (waistPt[0] + footPt[0]) * 0.45,
+      (waistPt[1] + footPt[1]) * 0.5,
+      (waistPt[2] + footPt[2]) * 0.45
+    ];
+    addStem(waistPt, midLower, footPt, 0.026, 1500);
+  });
+
+  // 4. Lush curved foliage framing the bouquet perimeter & collar
+  const leaves = [
+    { o: [-0.52, 0.25, 0.05],  ax: [-0.78, 0.35, 0.52],  az: 0.1,  L: 0.92, w: 0.16 },
+    { o: [ 0.52, 0.25, 0.05],  ax: [ 0.78, 0.35, 0.52],  az: -0.1, L: 0.92, w: 0.16 },
+    { o: [-0.65, -0.25, 0.25], ax: [-0.82, -0.12, 0.56], az: 0.2,  L: 0.88, w: 0.17 },
+    { o: [ 0.65, -0.25, 0.25], ax: [ 0.82, -0.12, 0.56], az: -0.2, L: 0.88, w: 0.17 },
+    { o: [-0.25, -0.42, 0.42], ax: [-0.42, -0.45, 0.78], az: 0.15, L: 0.78, w: 0.16 },
+    { o: [ 0.25, -0.42, 0.42], ax: [ 0.42, -0.45, 0.78], az: -0.15,L: 0.78, w: 0.16 },
+    { o: [-0.38, 0.88, -0.22], ax: [-0.52, 0.76, 0.38],  az: 0.0,  L: 0.85, w: 0.15 },
+    { o: [ 0.38, 0.88, -0.22], ax: [ 0.52, 0.76, 0.38],  az: 0.0,  L: 0.85, w: 0.15 },
+    { o: [ 0.00, 0.98, -0.28], ax: [ 0.00, 0.85, 0.52],  az: 0.0,  L: 0.86, w: 0.15 },
+  ];
+  for (const lf of leaves) {
+    addLeaf(lf.o, lf.ax, lf.az, lf.L, lf.w, 3800);
+  }
+
+  // 5. Delicate Baby's Breath filler clusters tucked between lilies
+  const fillers = [
+    { c: [-0.44, 0.52, 0.22], a: [-0.35, 0.35, 0.86], s: 0.28 },
+    { c: [ 0.44, 0.50, 0.22], a: [ 0.35, 0.35, 0.86], s: 0.28 },
+    { c: [ 0.00, 0.14, 0.46], a: [ 0.00, 0.02, 0.99], s: 0.26 },
+    { c: [-0.62, -0.05, 0.38],a: [-0.52, -0.08, 0.85],s: 0.25 },
+    { c: [ 0.62, -0.05, 0.38],a: [ 0.52, -0.08, 0.85],s: 0.25 },
+  ];
+  for (const fl of fillers) {
+    addBabysBreath(fl.c, fl.a, fl.s, 24);
+  }
+
+  // 6. Build all buds and blooming lilies
+  for (const b of buds) addBud(b.c, b.a, b.L, b.open);
+  for (const f of lilies) addLily(f.c, f.a, f.L, { n: f.n, h: 420 });
+
+  // 7. Build the point-cloud wrapping paper cone & satin ribbon bow
+  addBouquetWrap(-0.95, -1.78, 0.58);
+  addRibbonBow(-0.95, 0.24);
+
+  // 8. Gossamer spatial web lines connecting nearby floral points
+  const bins = new Map(), bh = 0.024;
+  surfSamples.forEach((p, i) => {
+    const k = Math.floor(p[1] / bh);
+    if (!bins.has(k)) bins.set(k, []);
+    bins.get(k).push(i);
+  });
+  let made = 0, guard = 0;
+  while (made < 6200 && guard++ < 220000) {
+    const a = surfSamples[rand() * surfSamples.length | 0];
+    const row = bins.get(Math.floor(a[1] / bh) + (rand() * 3 | 0) - 1);
+    if (!row) continue;
+    const b = surfSamples[row[rand() * row.length | 0]];
+    const dx = Math.abs(a[0] - b[0]);
+    if (dx < 0.22 || dx > 1.25) continue;
+    const z = Math.min(a[2], b[2]) - rnd(0.18, 0.45);
+    const g = rnd(0.32, 0.88);
+    const col = [g, g * 0.94, g * 0.93];
+    put(CONN, [a[0], a[1], z], col, [0, 0, 0], rand(), 0);
+    put(CONN, [b[0], b[1], z], col, [0, 0, 0], rand(), 0);
+    made++;
+  }
+}
+buildScene();
+
+// ============================================================================
+// SHADERS & RENDERING LOOP
+// ============================================================================
+const VS = `
+attribute vec3 aPos, aCol, aVec;
+attribute vec2 aSF;
+uniform mat3 uR;
+uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uYOff;
+varying vec4 vC;
+
+vec3 flow(vec3 p, float t){
+  return vec3(
+    sin(p.y*1.9 + t*0.55) + 0.6*sin(p.z*3.1 + p.x*1.3 + t*0.37),
+    sin(p.x*2.2 + t*0.47 + 1.7) + 0.6*sin(p.z*2.7 - t*0.41 + p.y*0.9),
+    sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.6*sin(p.y*2.5 - t*0.52)
+  );
+}
+
+void main(){
+  float s = aSF.x, tip = aSF.y;
+  vec3 p = aPos;
+  // Gentle living botanical breeze & shimmer
+  p += 0.036 * flow(p, uT);
+  p += 0.010 * flow(p*3.7 + 4.0, uT*1.9);
+  p += 0.003 * vec3(sin(uT*2.3 + s*90.0), cos(uT*2.9 + s*70.0), sin(uT*1.7 + s*50.0));
+
+  vec3 hv = aVec * uHair * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
+  hv += length(aVec) * 0.4 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
+  p += tip * hv;
+
+  vec3 q = uR * p;
+  float w = 6.4 - q.z;
+  gl_Position = vec4(q.x * uF / uAsp, (q.y + uYOff) * uF, (-q.z * 0.15 - uBias) * w, w);
+  gl_PointSize = uPs * 6.2 / w;
+  vC = vec4(aCol, uAlpha * (1.0 - 0.45 * tip));
+}`;
+
+const FS = `
+precision mediump float;
+varying vec4 vC;
+void main(){
+  gl_FragColor = vC;
+}`;
+
+function sh(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    throw new Error(gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const loc = {};
+for (const n of ['aPos', 'aCol', 'aVec', 'aSF']) loc[n] = gl.getAttribLocation(prog, n);
+
+const U = {};
+for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair', 'uYOff']) {
+  U[n] = gl.getUniformLocation(prog, n);
+}
+
+function buf(arr) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+  return { b, n: arr.length / 11 };
+}
+
+const B = {
+  pts: buf(PTS),
+  hair: buf(HAIR),
+  conn: buf(CONN)
+};
+
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+  const S = 44;
+  gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, S, 0);
+  gl.enableVertexAttribArray(loc.aCol); gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, S, 12);
+  gl.enableVertexAttribArray(loc.aVec); gl.vertexAttribPointer(loc.aVec, 3, gl.FLOAT, false, S, 24);
+  gl.enableVertexAttribArray(loc.aSF);  gl.vertexAttribPointer(loc.aSF, 2, gl.FLOAT, false, S, 36);
+}
+
+let W, H, DPR;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth;
+  H = innerHeight;
+  cv.width = W * DPR;
+  cv.height = H * DPR;
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize);
+resize();
+
+const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+addEventListener('pointermove', e => {
+  mouse.tx = e.clientX / W * 2 - 1;
+  mouse.ty = e.clientY / H * 2 - 1;
+});
+
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => {
+  if (e.key === ' ') {
+    paused = !paused;
+    e.preventDefault();
+  }
+});
+
+function frameLoop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!paused) t += dt;
+
+  mouse.x += (mouse.tx - mouse.x) * 0.05;
+  mouse.y += (mouse.ty - mouse.y) * 0.05;
+
+  const ay = Math.sin(t * 0.23) * 0.11 + mouse.x * 0.30;
+  const ax = Math.sin(t * 0.17 + 1) * 0.04 + mouse.y * 0.15;
+  const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+  // R = Rx * Ry (column-major)
+  const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
+
+  const asp = cv.width / cv.height;
+  gl.depthMask(true);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  // Frame the full bouquet slightly lower in the viewport so the top note card has clean breathing room
+  const focal = Math.min(6.4 / 2.65, 6.4 * asp / 2.35);
+  const yOffset = asp < 0.85 ? 0.10 : 0.14;
+
+  gl.uniformMatrix3fv(U.uR, false, R);
+  gl.uniform1f(U.uT, t);
+  gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, focal);
+  gl.uniform1f(U.uYOff, yOffset);
+  gl.uniform1f(U.uPs, Math.max(1.5, Math.min(cv.height, cv.width * 1.2) / 900 * 2.35));
+  gl.uniform1f(U.uHair, 1.0 + 0.45 * Math.sin(t * 0.55));
+
+  // 1. Opaque depth-tested surface point cloud (lilies, buds, stems, leaves, paper wrap, ribbon)
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  gl.uniform1f(U.uAlpha, 1);
+  gl.uniform1f(U.uBias, 0);
+  bind(B.pts);
+  gl.drawArrays(gl.POINTS, 0, B.pts.n);
+
+  // 2. Translucent spatial web & paper crease lines
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  gl.uniform1f(U.uAlpha, 0.18);
+  bind(B.conn);
+  gl.drawArrays(gl.LINES, 0, B.conn.n);
+
+  // 3. Delicate botanical edge hairs
+  gl.uniform1f(U.uAlpha, 0.72);
+  gl.uniform1f(U.uBias, 0.004);
+  bind(B.hair);
+  gl.drawArrays(gl.LINES, 0, B.hair.n);
+
+  requestAnimationFrame(frameLoop);
+}
+
+window.onload = function () {
+  requestAnimationFrame(frameLoop);
+};
+</script>
+</body>
+</html>
